@@ -69,6 +69,35 @@ function handle(raw) {
     if (method) sendRequest(method, {})
     return
   }
+  if (data.method === "test/triggerProgress") {
+    // Emit $/progress begin + optional end for testing waitForReady()
+    const token = (data.params && data.params.token) || "test-token"
+    const autoEnd = data.params && data.params.autoEnd
+    send({
+      jsonrpc: "2.0",
+      method: "$/progress",
+      params: { token, value: { kind: "begin", title: "Test indexing" } },
+    })
+    if (autoEnd) {
+      setTimeout(() => {
+        send({
+          jsonrpc: "2.0",
+          method: "$/progress",
+          params: { token, value: { kind: "end" } },
+        })
+      }, autoEnd)
+    }
+    return
+  }
+  if (data.method === "test/endProgress") {
+    const token = (data.params && data.params.token) || "test-token"
+    send({
+      jsonrpc: "2.0",
+      method: "$/progress",
+      params: { token, value: { kind: "end" } },
+    })
+    return
+  }
   if (typeof data.id !== "undefined") {
     // Respond OK to any request from client to keep transport flowing
     send({ jsonrpc: "2.0", id: data.id, result: null })
