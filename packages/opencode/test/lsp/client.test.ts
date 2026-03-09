@@ -92,4 +92,54 @@ describe("LSPClient interop", () => {
 
     await client.shutdown()
   })
+
+  test("waitForReady resolves when $/progress tokens complete", async () => {
+    const handle = spawnFakeServer() as any
+
+    const client = await Instance.provide({
+      directory: process.cwd(),
+      fn: () =>
+        LSPClient.create({
+          serverID: "fake",
+          server: handle as unknown as LSPServer.Handle,
+          root: process.cwd(),
+        }),
+    })
+
+    // Trigger begin + auto-end after 50ms
+    await client.connection.sendNotification("test/triggerProgress", {
+      token: "maven-import",
+      autoEnd: 50,
+    })
+
+    // waitForReady should resolve once the end notification arrives
+    await client.waitForReady(2000)
+
+    expect(client.connection).toBeDefined()
+
+    await client.shutdown()
+  })
+
+  test("waitForReady resolves immediately when no progress tokens are active", async () => {
+    const handle = spawnFakeServer() as any
+
+    const client = await Instance.provide({
+      directory: process.cwd(),
+      fn: () =>
+        LSPClient.create({
+          serverID: "fake",
+          server: handle as unknown as LSPServer.Handle,
+          root: process.cwd(),
+        }),
+    })
+
+    // No progress tokens — should resolve immediately
+    const start = Date.now()
+    await client.waitForReady(2000)
+    const elapsed = Date.now() - start
+
+    expect(elapsed).toBeLessThan(200)
+
+    await client.shutdown()
+  })
 })
