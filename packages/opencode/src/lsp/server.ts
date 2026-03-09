@@ -55,6 +55,34 @@ export namespace LSPServer {
     }
   }
 
+  // Like NearestRoot but returns the highest (root-most) ancestor directory containing
+  // one of the include patterns. Useful for Maven monorepos where the root pom.xml
+  // is the aggregator that JDTLS needs as its workspace root.
+  const FurthestRoot = (includePatterns: string[], excludePatterns?: string[]): RootFunction => {
+    return async (file) => {
+      if (excludePatterns) {
+        const excludedFiles = Filesystem.up({
+          targets: excludePatterns,
+          start: path.dirname(file),
+          stop: Instance.directory,
+        })
+        const excluded = await excludedFiles.next()
+        await excludedFiles.return()
+        if (excluded.value) return undefined
+      }
+      let furthest: string | undefined
+      const files = Filesystem.up({
+        targets: includePatterns,
+        start: path.dirname(file),
+        stop: Instance.directory,
+      })
+      for await (const found of files) {
+        furthest = path.dirname(found)
+      }
+      return furthest
+    }
+  }
+
   export interface Info {
     id: string
     extensions: string[]
@@ -1134,26 +1162,26 @@ export namespace LSPServer {
   export const JDTLS: Info = {
     id: "jdtls",
     root: async (file) => {
-      // Without exclusions, NearestRoot defaults to instance directory so we can't
-      // distinguish between a) no project found and b) project found at instance dir.
-      // So we can't choose the root from (potential) monorepo markers first.
-      // Look for potential subproject markers first while excluding potential monorepo markers.
       const settingsMarkers = ["settings.gradle", "settings.gradle.kts"]
       const gradleMarkers = ["gradlew", "gradlew.bat"]
       const exclusionsForMonorepos = gradleMarkers.concat(settingsMarkers)
 
-      const [projectRoot, wrapperRoot, settingsRoot] = await Promise.all([
-        NearestRoot(
-          ["pom.xml", "build.gradle", "build.gradle.kts", ".project", ".classpath"],
-          exclusionsForMonorepos,
-        )(file),
+      const [mavenRoot, gradleProjectRoot, wrapperRoot, settingsRoot] = await Promise.all([
+        // For Maven: use FurthestRoot to find the root aggregator pom.xml, which
+        // gives JDTLS the full multi-module context in a Maven monorepo.
+        // Exclude Gradle monorepo markers so Maven+Gradle mixed repos fall through to Gradle.
+        FurthestRoot(["pom.xml"], exclusionsForMonorepos)(file),
+        // For standalone Gradle projects (not inside a Gradle monorepo)
+        NearestRoot(["build.gradle", "build.gradle.kts", ".project", ".classpath"], exclusionsForMonorepos)(file),
         NearestRoot(gradleMarkers, settingsMarkers)(file),
         NearestRoot(settingsMarkers)(file),
       ])
 
-      // If projectRoot is undefined we know we are in a monorepo or no project at all.
-      // So can safely fall through to the other roots
-      if (projectRoot) return projectRoot
+      // Maven root takes priority: FurthestRoot ensures JDTLS starts at the root
+      // pom.xml (aggregator) rather than a submodule's pom.xml, enabling cross-module
+      // symbol resolution for large Maven monorepos.
+      if (mavenRoot) return mavenRoot
+      if (gradleProjectRoot) return gradleProjectRoot
       if (wrapperRoot) return wrapperRoot
       if (settingsRoot) return settingsRoot
     },

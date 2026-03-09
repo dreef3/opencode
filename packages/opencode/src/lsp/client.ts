@@ -49,6 +49,26 @@ export namespace LSPClient {
     )
 
     const diagnostics = new Map<string, Diagnostic[]>()
+
+    // Track $/progress tokens to know when background indexing (e.g. JDTLS Maven import)
+    // has completed. When all begin tokens have received a matching end token, the server
+    // has finished its background work and results will be complete.
+    const activeProgressTokens = new Set<string | number>()
+    const progressWaiters: Array<() => void> = []
+    connection.onNotification("$/progress", (params) => {
+      const { token, value } = params
+      if (value?.kind === "begin") {
+        l.info("$/progress begin", { token, title: value.title })
+        activeProgressTokens.add(token)
+      } else if (value?.kind === "end") {
+        l.info("$/progress end", { token })
+        activeProgressTokens.delete(token)
+        if (activeProgressTokens.size === 0) {
+          for (const waiter of progressWaiters.splice(0)) waiter()
+        }
+      }
+    })
+
     connection.onNotification("textDocument/publishDiagnostics", (params) => {
       const filePath = Filesystem.normalizePath(fileURLToPath(params.uri))
       l.info("textDocument/publishDiagnostics", {
@@ -113,7 +133,7 @@ export namespace LSPClient {
           },
         },
       }),
-      45_000,
+      180_000,
     ).catch((err) => {
       l.error("initialize error", { error: err })
       throw new InitializeError(
@@ -205,6 +225,20 @@ export namespace LSPClient {
       },
       get diagnostics() {
         return diagnostics
+      },
+      // Waits until all background progress (e.g. JDTLS Maven project import, indexing)
+      // has completed, or until the timeout elapses. Safe to call multiple times.
+      async waitForReady(timeoutMs = 300_000) {
+        if (activeProgressTokens.size === 0) return
+        log.info("waiting for LSP server background indexing to complete", { serverID: input.serverID })
+        await withTimeout(
+          new Promise<void>((resolve) => {
+            progressWaiters.push(resolve)
+          }),
+          timeoutMs,
+        ).catch(() => {
+          log.info("LSP server readiness wait timed out", { serverID: input.serverID })
+        })
       },
       async waitForDiagnostics(input: { path: string }) {
         const normalizedPath = Filesystem.normalizePath(
